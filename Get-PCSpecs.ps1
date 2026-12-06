@@ -42,7 +42,11 @@ Add "SSE4.2:        $(YesNo ([Win32.Cpu]::IsProcessorFeaturePresent(38)))"
 Add "AVX:           $(YesNo ([Win32.Cpu]::IsProcessorFeaturePresent(39)))"
 Add "AVX2:          $(YesNo ([Win32.Cpu]::IsProcessorFeaturePresent(40)))"
 Add "AVX-512:       $(YesNo ([Win32.Cpu]::IsProcessorFeaturePresent(41)))"
-Add "Virtualization enabled in BIOS: $(YesNo $cpu.VirtualizationFirmwareEnabled) (needed for emulators like Android/WSA, and Docker)"
+# When Windows' own hypervisor (Hyper-V, Memory Integrity, WSL2) is running, the CPU reports
+# virtualization as off even though it is on, so treat a running hypervisor as "on".
+$cs = Get-CimInstance Win32_ComputerSystem
+$virt = $cpu.VirtualizationFirmwareEnabled -or $cs.HypervisorPresent
+Add "Virtualization enabled in BIOS: $(YesNo $virt) (needed for emulators like Android/WSA, and Docker)"
 Add ''
 
 # --- RAM ---
@@ -60,7 +64,7 @@ foreach ($s in $sticks) {
 $channel = if ($sticks.Count -ge 2) { 'Probably dual-channel (2+ sticks)' } else { 'Single-channel (1 stick): adding a second stick can speed up built-in graphics a lot' }
 Add "Channels:      $channel"
 $pf = Get-CimInstance Win32_PageFileUsage | Select-Object -First 1
-if ($pf) { Add "Page file:     $([math]::Round($pf.AllocatedBaseSize / 1024, 1)) GB (on $($pf.Name))" }
+if ($pf) { Add "Page file:     $('{0:N1}' -f ($pf.AllocatedBaseSize / 1024)) GB (on $($pf.Name))" }
 Add ''
 
 # --- GPU ---
@@ -108,9 +112,15 @@ $net = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Fu
 $netVer = if ($net -ge 533320) {'4.8.1'} elseif ($net -ge 528040) {'4.8'} elseif ($net -ge 461808) {'4.7.2'} elseif ($net) {'older than 4.7.2'} else {'not found'}
 Add ".NET Framework: $netVer"
 $uninst = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
-$vc = $uninst | Where-Object { $_.DisplayName -match 'Visual C\+\+ \d{4}.*Redistributable' } |
-    ForEach-Object { if ($_.DisplayName -match 'Visual C\+\+ ([\d\-]+).*\((x86|x64)\)') { "$($Matches[1]) $($Matches[2])" } } |
-    Sort-Object -Unique
+# Names vary by year: "2008 Redistributable - x64", "2010  x86 Redistributable", "v14 Redistributable (x64)"
+$vc = $uninst | Where-Object { $_.DisplayName -match 'Visual C\+\+ .*Redistributable' } |
+    ForEach-Object {
+        if ($_.DisplayName -match 'Visual C\+\+ (v14|\d{4}(-\d{4})?)') {
+            $ver = if ($Matches[1] -eq 'v14') { '2015-2022+ (v14)' } else { $Matches[1] }
+            $arch = if ($_.DisplayName -match 'x64') { 'x64' } elseif ($_.DisplayName -match 'x86') { 'x86' } else { '' }
+            "$ver $arch".Trim()
+        }
+    } | Sort-Object -Unique
 Add "Visual C++ redistributables: $(if ($vc) { $vc -join ', ' } else { 'none found' })"
 Add ''
 
@@ -137,7 +147,6 @@ if ($tpm) {
 } else {
     Add 'TPM:           Could not read (run this script as administrator to check)'
 }
-$cs = Get-CimInstance Win32_ComputerSystem
 Add "Hypervisor running: $(YesNo $cs.HypervisorPresent)"
 Add ''
 
